@@ -1,0 +1,6 @@
+{
+  "name": "AFS Math Lab",
+  "description": "Offline-first 2D dynamic geometry, graphing, and algebra workspace (AFS Math Lab) with complete 2D toolset, DAG kernel, and full preferences.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

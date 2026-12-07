@@ -1,0 +1,271 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Version tag (e.g. v1.0.0). Used for APK filenames and GitHub Release tag."
+        required: false
+        default: ""
+        type: string
+      publish_release:
+        description: "Publish a GitHub Release with attached APKs and checksums"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark GitHub Release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed Release & Debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            SHOULD_PUBLISH="true"
+            if [[ "$TAG" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          else
+            if [[ -n "$INPUT_TAG" ]]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+            fi
+            if [[ "$INPUT_PUBLISH" == "true" ]]; then
+              if [[ -z "$INPUT_TAG" ]]; then
+                echo "::error::release_tag is required when publish_release is enabled."
+                exit 1
+              fi
+              SHOULD_PUBLISH="true"
+            else
+              SHOULD_PUBLISH="false"
+            fi
+            if [[ "$INPUT_PRERELEASE" == "true" || "$TAG" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          fi
+
+          # Sanitize filename component
+          SAFE_VERSION=$(printf '%s' "$TAG" | tr -cd 'A-Za-z0-9._-')
+
+          {
+            echo "tag=${TAG}"
+            echo "version_label=${SAFE_VERSION}"
+            echo "should_publish=${SHOULD_PUBLISH}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Temurin JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK 36.1 and Build Tools
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          sdkmanager --install \
+            "platforms;android-36.1" \
+            "build-tools;36.1.0" \
+            "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Bootstrap debug signing keystore
+        shell: bash
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          else
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Configure release signing keystore
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release-upload.jks"
+          rm -f "$KEYSTORE_FILE"
+
+          if [[ -n "$KEYSTORE_BASE64" && -n "$SECRET_STORE_PASSWORD" && -n "$SECRET_KEY_PASSWORD" ]]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+
+            if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" -alias upload > /dev/null 2>&1; then
+              echo "::error::Failed to verify release keystore. Confirm KEYSTORE_BASE64, STORE_PASSWORD, and that the key alias is 'upload'."
+              exit 1
+            fi
+
+            {
+              echo "KEYSTORE_PATH=${KEYSTORE_FILE}"
+              echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}"
+              echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}"
+            } >> "$GITHUB_ENV"
+            echo "signing_mode=production" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Ephemeral Fallback Signing Key::Repository secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not fully configured. Using an ephemeral RSA-2048 fallback keystore (alias: upload). Configure GitHub Secrets so users can upgrade seamlessly across releases."
+            GEN_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+            echo "::add-mask::${GEN_PASS}"
+
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$GEN_PASS" \
+              -keypass "$GEN_PASS" \
+              -dname "CN=AFS Math Lab,OU=Release,O=AFS Math Lab,L=Unknown,ST=Unknown,C=US"
+
+            {
+              echo "KEYSTORE_PATH=${KEYSTORE_FILE}"
+              echo "STORE_PASSWORD=${GEN_PASS}"
+              echo "KEY_PASSWORD=${GEN_PASS}"
+            } >> "$GITHUB_ENV"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests quality gate
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace
+
+      - name: Assemble Debug and Signed Release APKs
+        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --max-workers=2 --stacktrace
+
+      - name: Package versioned APKs and SHA-256 checksums
+        shell: bash
+        env:
+          VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/AFSMathLab-${VERSION_LABEL}-release.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/AFSMathLab-${VERSION_LABEL}-debug.apk"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+          {
+            echo "### Android Release Build Summary"
+            echo ""
+            echo "- **Version:** \`${VERSION_LABEL}\`"
+            echo "- **Release Signing Mode:** \`${SIGNING_MODE}\`"
+            echo "- **Artifacts:**"
+            echo "  - \`AFSMathLab-${VERSION_LABEL}-release.apk\`"
+            echo "  - \`AFSMathLab-${VERSION_LABEL}-debug.apk\`"
+            echo "  - \`SHA256SUMS.txt\`"
+            echo ""
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release & Debug APK artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: AFSMathLab-${{ steps.meta.outputs.version_label }}-apks
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Build release notes header
+        id: notes
+        if: steps.meta.outputs.should_publish == 'true'
+        shell: bash
+        env:
+          VERSION_LABEL: ${{ steps.meta.outputs.version_label }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          {
+            echo "## AFS Math Lab ${VERSION_LABEL}"
+            echo ""
+            echo "### Downloads"
+            echo "- **\`AFSMathLab-${VERSION_LABEL}-release.apk\`** — Signed release APK recommended for installation on Android 7.0+ (API 24+)."
+            echo "- **\`AFSMathLab-${VERSION_LABEL}-debug.apk\`** — Debug build with diagnostic metadata for testing."
+            echo "- **\`SHA256SUMS.txt\`** — SHA-256 checksums for verifying downloaded APKs."
+            echo ""
+            if [[ "$SIGNING_MODE" == "ephemeral" ]]; then
+              echo "> **Note:** This release was signed with an ephemeral CI signing key because repository signing secrets were not configured. Upgrading from a previous build may require uninstalling the earlier APK first."
+              echo ""
+            fi
+            echo "### Checksums (SHA-256)"
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } > "${RUNNER_TEMP}/release-body.md"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: AFS Math Lab ${{ steps.meta.outputs.version_label }}
+          body_path: ${{ runner.temp }}/release-body.md
+          generate_release_notes: true
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: rm -f debug.keystore "${RUNNER_TEMP}/release-upload.jks" "${RUNNER_TEMP}/release-body.md"

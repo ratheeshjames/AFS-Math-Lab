@@ -1,0 +1,46 @@
+# IDE & Project Files
+*.iml
+.idea/
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+Thumbs.db
+
+# Gradle & Build Outputs
+.gradle/
+.kotlin/
+/build/
+app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+.build-outputs/
+dist/
+
+# Local Environment & Secrets
+/local.properties
+local.properties
+.env
+.env.local
+
+# Signing Keystores & Release Binaries (never commit private keys or built APKs)
+debug.keystore
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.bks
+*.apk
+*.aab
+Generated APKs/
+!debug.keystore.base64
+!gradle/wrapper/gradle-wrapper.jar
+
+# AI Studio & Scratch Metadata
+.aistudio/
+public/assets/aistudio/
+

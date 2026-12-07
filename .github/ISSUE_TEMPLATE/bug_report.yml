@@ -1,0 +1,74 @@
+name: Bug Report
+description: Report a bug, crash, math inaccuracy, or UI issue in AFS Math Lab
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Provide a clear and concise description of the bug.
+      placeholder: Example - Using the Intersect tool on a circle and the x-axis does not create the second intersection point.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: List the exact steps or Input Bar commands needed to reproduce the issue.
+      value: |
+        1. Open AFS Math Lab
+        2. Select tool '...' or enter command '...'
+        3. Tap/click on '...'
+        4. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: layout_mode
+    attributes:
+      label: Screen / Input Mode
+      options:
+        - Phone (Portrait)
+        - Phone (Landscape)
+        - Tablet / Foldable
+        - Desktop / ChromeOS / Mouse & Keyboard
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      description: Version from GitHub Releases or commit hash.
+      placeholder: e.g. v1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: android_version
+    attributes:
+      label: Android Version & Device
+      placeholder: e.g. Android 15 on Pixel 8 / Galaxy Tab S9
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots or Logs
+      description: Drag and drop screenshots, screen recordings, or stack traces if available.
