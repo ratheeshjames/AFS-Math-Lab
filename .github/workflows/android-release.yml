@@ -111,7 +111,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Cache Robolectric SDK jars
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.m2/repository/org/robolectric
           key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
