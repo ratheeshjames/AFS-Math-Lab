@@ -1,5 +1,7 @@
 package com.example.geogebra.viewmodel
 
+import com.example.geogebra.engine.ExpressionParser
+import com.example.geogebra.engine.GeoKernel
 import com.example.geogebra.engine.GeometryMath
 import com.example.geogebra.model.*
 import kotlin.math.*
@@ -87,6 +89,16 @@ object HitTestEngine {
         return if (abs(c - r) < 1e-6) r.toString() else "%.2f".format(c).trimEnd('0').trimEnd('.')
     }
 
+    private fun buildVarsAndLookup(
+        objects: List<GeoObject>
+    ): Pair<Map<String, Double>, (String, String) -> Double?> {
+        val vars = objects.mapNotNull { o ->
+            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
+        }.toMap()
+        val lookup = GeoKernel.buildObjectLookup(objects.associateBy { it.name }, vars)
+        return vars to lookup
+    }
+
     fun findHitObject(
         worldPos: Vec2,
         objects: List<GeoObject>,
@@ -95,12 +107,11 @@ object HitTestEngine {
         includeHidden: Boolean = false,
         prefs: AppPreferences? = null,
         includeAxes: Boolean = false,
+        allObjects: List<GeoObject> = objects,
         filter: (GeoObject) -> Boolean = { true }
     ): GeoObject? {
         val tol = 22.0 / min(scaleX, scaleY).coerceAtLeast(1.0)
-        val vars = objects.mapNotNull { o ->
-            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
-        }.toMap()
+        val (vars, lookup) = buildVarsAndLookup(allObjects)
         val candidates = objects.filter {
             (includeHidden || it.isVisibleEvaluated) && it.style.selectionAllowed && filter(it)
         }
@@ -119,7 +130,7 @@ object HitTestEngine {
         var bestDist = tol
         for (o in candidates) {
             if (o.type == GeoType.POINT || o.type == GeoType.POLYGON) continue
-            val d = distanceToObject(worldPos, o.evaluated, vars)
+            val d = distanceToObject(worldPos, o.evaluated, vars, lookup)
             if (d < bestDist) {
                 bestDist = d
                 best = o
@@ -148,7 +159,7 @@ object HitTestEngine {
 
         // Priority 3: Polygons & Circular Sectors (perimeter or interior)
         for (o in candidates.filter { it.type == GeoType.POLYGON || it.type == GeoType.SECTOR }) {
-            val d = distanceToObject(worldPos, o.evaluated, vars)
+            val d = distanceToObject(worldPos, o.evaluated, vars, lookup)
             if (d < tol || GeometryMath.isPointInsideRegion(worldPos, o.evaluated)) {
                 return o
             }
@@ -162,12 +173,11 @@ object HitTestEngine {
         objects: List<GeoObject>,
         scaleX: Double,
         scaleY: Double,
-        includeHidden: Boolean = false
+        includeHidden: Boolean = false,
+        allObjects: List<GeoObject> = objects
     ): List<GeoObject> {
         val tol = 24.0 / min(scaleX, scaleY).coerceAtLeast(1.0)
-        val vars = objects.mapNotNull { o ->
-            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
-        }.toMap()
+        val (vars, lookup) = buildVarsAndLookup(allObjects)
         val candidates = objects.filter {
             (includeHidden || it.isVisibleEvaluated) && it.style.selectionAllowed
         }
@@ -185,14 +195,14 @@ object HitTestEngine {
         val curveHits = mutableListOf<Pair<Double, GeoObject>>()
         for (o in candidates) {
             if (o.type == GeoType.POINT || o.type == GeoType.POLYGON) continue
-            val d = distanceToObject(worldPos, o.evaluated, vars)
+            val d = distanceToObject(worldPos, o.evaluated, vars, lookup)
             if (d <= tol * 1.15) curveHits.add(d to o)
         }
         val sortedCurves = curveHits.sortedBy { it.first }.map { it.second }
 
         // 3. Polygons & Sectors
         val polyHits = candidates.filter { it.type == GeoType.POLYGON || it.type == GeoType.SECTOR }.filter { o ->
-            distanceToObject(worldPos, o.evaluated, vars) <= tol || GeometryMath.isPointInsideRegion(worldPos, o.evaluated)
+            distanceToObject(worldPos, o.evaluated, vars, lookup) <= tol || GeometryMath.isPointInsideRegion(worldPos, o.evaluated)
         }
 
         return (sortedPts + sortedCurves + polyHits).distinctBy { it.id }
@@ -212,11 +222,10 @@ object HitTestEngine {
         xMin: Double = -20.0,
         xMax: Double = 20.0,
         maxDistPx: Double = 20.0,
-        excludeIds: Set<String> = emptySet()
+        excludeIds: Set<String> = emptySet(),
+        allObjects: List<GeoObject> = objects
     ): DirectIntersectionHit? {
-        val vars = objects.mapNotNull { o ->
-            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
-        }.toMap()
+        val (vars, lookup) = buildVarsAndLookup(allObjects)
         val curves = objects.filter {
             it.isVisibleEvaluated && it.id !in excludeIds && it.type in INTERSECTABLE_TYPES
         }.take(28)
@@ -232,7 +241,7 @@ object HitTestEngine {
                 val o1 = pool[i]
                 val o2 = pool[j]
                 val isAxesOnly = BuiltinAxes.isBuiltinAxisId(o1.id) && BuiltinAxes.isBuiltinAxisId(o2.id)
-                val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, xMin, xMax)
+                val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, xMin, xMax, lookup)
                 pts.forEachIndexed { idx, ip ->
                     val dPx = screenDistPx(ip, rawWorld, scaleX, scaleY)
                     if (dPx <= maxDistPx) {
@@ -254,7 +263,12 @@ object HitTestEngine {
         return bestHit
     }
 
-    fun distanceToObject(p: Vec2, ev: EvaluatedValue, vars: Map<String, Double>): Double = when (ev) {
+    fun distanceToObject(
+        p: Vec2,
+        ev: EvaluatedValue,
+        vars: Map<String, Double>,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): Double = when (ev) {
         is EvaluatedValue.PointVal -> (ev.pos - p).length()
         is EvaluatedValue.LineVal -> GeometryMath.distancePointToLine(p, ev)
         is EvaluatedValue.SegmentVal -> (p - GeometryMath.projectPointOnSegment(p, ev.p1, ev.p2).first).length()
@@ -262,7 +276,7 @@ object HitTestEngine {
         is EvaluatedValue.VectorVal -> (p - GeometryMath.projectPointOnSegment(p, ev.start, ev.end).first).length()
         is EvaluatedValue.CircleVal -> abs((p - ev.center).length() - ev.radius)
         is EvaluatedValue.ArcVal -> {
-            val proj = GeometryMath.projectPointToHostParam(p, ev, vars)?.first ?: return Double.MAX_VALUE
+            val proj = GeometryMath.projectPointToHostParam(p, ev, vars, objectLookup)?.first ?: return Double.MAX_VALUE
             (p - proj).length()
         }
         is EvaluatedValue.PolygonVal -> {
@@ -283,8 +297,17 @@ object HitTestEngine {
             if (pts.isEmpty()) Double.MAX_VALUE else pts.minOf { (it - p).length() }
         }
         is EvaluatedValue.FunctionVal -> {
-            val y = com.example.geogebra.engine.ExpressionParser.evaluate(ev.expression, vars + ("x" to p.x))
-            if (y.isFinite()) abs(y - p.y) else Double.MAX_VALUE
+            val y = ExpressionParser.evaluate(ev.expression, vars + ("x" to p.x), objectLookup)
+            if (y.isFinite()) {
+                val dy = abs(y - p.y)
+                val h = 1e-3
+                val yPlus = ExpressionParser.evaluate(ev.expression, vars + ("x" to (p.x + h)), objectLookup)
+                val yMinus = ExpressionParser.evaluate(ev.expression, vars + ("x" to (p.x - h)), objectLookup)
+                if (yPlus.isFinite() && yMinus.isFinite()) {
+                    val slope = (yPlus - yMinus) / (2.0 * h)
+                    if (slope.isFinite()) dy / hypot(1.0, slope) else dy
+                } else dy
+            } else Double.MAX_VALUE
         }
         is EvaluatedValue.TextVal -> (ev.worldPos - p).length()
         is EvaluatedValue.AngleVal -> (ev.vertex - p).length()
@@ -312,7 +335,7 @@ object HitTestEngine {
                 val dHigh = ev.xHigh?.let { abs(p.x - it) } ?: Double.MAX_VALUE
                 min(dLow, dHigh)
             } else if (ev.yBoundaryExpr != null) {
-                val y = com.example.geogebra.engine.ExpressionParser.evaluate(ev.yBoundaryExpr, vars + ("x" to p.x))
+                val y = ExpressionParser.evaluate(ev.yBoundaryExpr, vars + ("x" to p.x), objectLookup)
                 if (y.isFinite()) abs(y - p.y) else Double.MAX_VALUE
             } else Double.MAX_VALUE
         }
@@ -332,7 +355,8 @@ object HitTestEngine {
         scaleY: Double,
         xMin: Double,
         xMax: Double,
-        excludeIds: Set<String> = emptySet()
+        excludeIds: Set<String> = emptySet(),
+        allObjects: List<GeoObject> = objects
     ): Double {
         val mode = prefs.graphics.pointCapturing
         if (mode == PointCapturingMode.OFF) return rawParam
@@ -347,14 +371,12 @@ object HitTestEngine {
 
         // 1. Snap to curve intersections on this axis
         val axisLine = if (isXAxis) BuiltinAxes.xAxisLine() else BuiltinAxes.yAxisLine()
-        val vars = objects.mapNotNull { o ->
-            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
-        }.toMap()
+        val (vars, lookup) = buildVarsAndLookup(allObjects)
         var bestCoord: Double? = null
         var bestDistPx = 14.0
         for (o in objects) {
             if (!o.isVisibleEvaluated || o.id in excludeIds || o.type !in INTERSECTABLE_TYPES) continue
-            val pts = GeometryMath.intersectObjects(o.evaluated, axisLine, vars, xMin, xMax)
+            val pts = GeometryMath.intersectObjects(o.evaluated, axisLine, vars, xMin, xMax, lookup)
             for (ip in pts) {
                 val coord = if (isXAxis) ip.x else ip.y
                 val dPx = abs(coord - rawParam) * axisScale
@@ -391,7 +413,8 @@ object HitTestEngine {
         scaleY: Double,
         excludeIds: Set<String> = emptySet(),
         xMin: Double = -20.0,
-        xMax: Double = 20.0
+        xMax: Double = 20.0,
+        allObjects: List<GeoObject> = objects
     ): SnapResult {
         val mode = prefs.graphics.pointCapturing
         if (mode == PointCapturingMode.OFF) return SnapResult(rawWorld)
@@ -406,9 +429,7 @@ object HitTestEngine {
             return SnapResult(gridPt, "Grid")
         }
 
-        val vars = objects.mapNotNull { o ->
-            (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
-        }.toMap()
+        val (vars, lookup) = buildVarsAndLookup(allObjects)
         val visible = objects.filter { it.isVisibleEvaluated && it.id !in excludeIds }
 
         // 1. Snap to closest intersection of curves/lines with each other AND with visible xAxis / yAxis
@@ -421,7 +442,8 @@ object HitTestEngine {
             xMin = xMin,
             xMax = xMax,
             maxDistPx = 17.0,
-            excludeIds = excludeIds
+            excludeIds = excludeIds,
+            allObjects = allObjects
         )
         if (directInter != null) {
             val isOrigin = BuiltinAxes.isBuiltinAxisId(directInter.obj1.id) &&
@@ -461,7 +483,7 @@ object HitTestEngine {
         var bestPathPx = 13.0
         for (o in visible) {
             if (o.type in INTERSECTABLE_TYPES) {
-                val proj = GeometryMath.projectPointToHostParam(rawWorld, o.evaluated, vars) ?: continue
+                val proj = GeometryMath.projectPointToHostParam(rawWorld, o.evaluated, vars, lookup) ?: continue
                 val dPx = screenDistPx(proj.first, rawWorld, scaleX, scaleY)
                 if (dPx < bestPathPx) {
                     bestPathPx = dPx

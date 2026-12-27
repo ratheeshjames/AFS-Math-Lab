@@ -78,7 +78,8 @@ object GeometryMath {
     fun pointOnObjectAtParam(
         host: EvaluatedValue,
         param: Double,
-        variables: Map<String, Double> = emptyMap()
+        variables: Map<String, Double> = emptyMap(),
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
     ): Vec2? = when (host) {
         is EvaluatedValue.LineVal -> {
             val dir = (host.p2 - host.p1).normalized()
@@ -129,7 +130,7 @@ object GeometryMath {
             }
         }
         is EvaluatedValue.FunctionVal -> {
-            val y = ExpressionParser.evaluate(host.expression, variables + ("x" to param))
+            val y = ExpressionParser.evaluate(host.expression, variables + ("x" to param), objectLookup)
             if (y.isFinite()) Vec2(param, y) else null
         }
         is EvaluatedValue.LocusVal -> {
@@ -153,7 +154,8 @@ object GeometryMath {
     fun projectPointToHostParam(
         p: Vec2,
         host: EvaluatedValue,
-        variables: Map<String, Double> = emptyMap()
+        variables: Map<String, Double> = emptyMap(),
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
     ): Pair<Vec2, Double>? = when (host) {
         is EvaluatedValue.LineVal -> projectPointOnLine(p, host)
         is EvaluatedValue.SegmentVal -> projectPointOnSegment(p, host.p1, host.p2)
@@ -217,7 +219,7 @@ object GeometryMath {
             }
         }
         is EvaluatedValue.FunctionVal -> {
-            val y = ExpressionParser.evaluate(host.expression, variables + ("x" to p.x))
+            val y = ExpressionParser.evaluate(host.expression, variables + ("x" to p.x), objectLookup)
             if (y.isFinite()) Vec2(p.x, y) to p.x else null
         }
         is EvaluatedValue.LocusVal -> {
@@ -352,7 +354,8 @@ object GeometryMath {
         v2: EvaluatedValue,
         variables: Map<String, Double> = emptyMap(),
         xMin: Double = -20.0,
-        xMax: Double = 20.0
+        xMax: Double = 20.0,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
     ): List<Vec2> {
         val rawPts = mutableListOf<Vec2>()
         val l1 = asInfiniteLine(v1)
@@ -369,8 +372,8 @@ object GeometryMath {
             v1 is EvaluatedValue.ConicVal && l2 != null -> rawPts.addAll(intersectLineConic(l2, v1))
             v1 is EvaluatedValue.FunctionVal && v2 is EvaluatedValue.FunctionVal -> {
                 val diffExpr = "(${v1.expression}) - (${v2.expression})"
-                ExpressionParser.findRoots(diffExpr, xMin, xMax, variables).forEach { rx ->
-                    val ry = ExpressionParser.evaluate(v1.expression, variables + ("x" to rx))
+                ExpressionParser.findRoots(diffExpr, xMin, xMax, variables, objectLookup = objectLookup).forEach { rx ->
+                    val ry = ExpressionParser.evaluate(v1.expression, variables + ("x" to rx), objectLookup)
                     if (ry.isFinite()) rawPts.add(Vec2(rx, ry))
                 }
             }
@@ -378,44 +381,44 @@ object GeometryMath {
                 if (abs(l2.b) > EPS) {
                     val lineExpr = "(${l2.c} - (${l2.a})*x)/(${l2.b})"
                     val diffExpr = "(${v1.expression}) - ($lineExpr)"
-                    ExpressionParser.findRoots(diffExpr, xMin, xMax, variables).forEach { rx ->
-                        val ry = ExpressionParser.evaluate(v1.expression, variables + ("x" to rx))
+                    ExpressionParser.findRoots(diffExpr, xMin, xMax, variables, objectLookup = objectLookup).forEach { rx ->
+                        val ry = ExpressionParser.evaluate(v1.expression, variables + ("x" to rx), objectLookup)
                         if (ry.isFinite()) rawPts.add(Vec2(rx, ry))
                     }
                 } else {
                     val vx = l2.c / l2.a
-                    val vy = ExpressionParser.evaluate(v1.expression, variables + ("x" to vx))
+                    val vy = ExpressionParser.evaluate(v1.expression, variables + ("x" to vx), objectLookup)
                     if (vy.isFinite()) rawPts.add(Vec2(vx, vy))
                 }
             }
             l1 != null && v2 is EvaluatedValue.FunctionVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.PolygonVal -> {
                 for (i in v1.vertices.indices) {
                     val seg = EvaluatedValue.SegmentVal(v1.vertices[i], v1.vertices[(i + 1) % v1.vertices.size], 0.0)
-                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax))
+                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax, objectLookup))
                 }
             }
             v2 is EvaluatedValue.PolygonVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.PolylineVal -> {
                 for (i in 0 until v1.points.lastIndex) {
                     val seg = EvaluatedValue.SegmentVal(v1.points[i], v1.points[i + 1], 0.0)
-                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax))
+                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax, objectLookup))
                 }
             }
             v2 is EvaluatedValue.PolylineVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.FunctionVal && (c2 != null || v2 is EvaluatedValue.ConicVal) -> {
-                val fBranch = sampleFunction(v1.expression, variables, xMin, xMax)
+                val fBranch = sampleFunction(v1.expression, variables, xMin, xMax, objectLookup)
                 val b2 = if (v2 is EvaluatedValue.ConicVal) v2.branches else sampleCircle(c2!!)
                 rawPts.addAll(intersectPolylines(fBranch, b2))
             }
             (c1 != null || v1 is EvaluatedValue.ConicVal) && v2 is EvaluatedValue.FunctionVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.ConicVal && (c2 != null || v2 is EvaluatedValue.ConicVal) -> {
                 // Sampled branch intersection for conic-conic / conic-circle
@@ -424,25 +427,25 @@ object GeometryMath {
                 rawPts.addAll(intersectPolylines(branches1, branches2))
             }
             c1 != null && v2 is EvaluatedValue.ConicVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.ParametricCurveVal -> {
                 for (i in 0 until v1.points.lastIndex) {
                     val seg = EvaluatedValue.SegmentVal(v1.points[i], v1.points[i + 1], 0.0)
-                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax))
+                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax, objectLookup))
                 }
             }
             v2 is EvaluatedValue.ParametricCurveVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
             v1 is EvaluatedValue.LocusVal -> {
                 for (i in 0 until v1.points.lastIndex) {
                     val seg = EvaluatedValue.SegmentVal(v1.points[i], v1.points[i + 1], 0.0)
-                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax))
+                    rawPts.addAll(intersectObjects(seg, v2, variables, xMin, xMax, objectLookup))
                 }
             }
             v2 is EvaluatedValue.LocusVal -> {
-                return intersectObjects(v2, v1, variables, xMin, xMax)
+                return intersectObjects(v2, v1, variables, xMin, xMax, objectLookup)
             }
         }
         // Filter points that must lie on bounded objects (segments, rays, vectors, arcs)
@@ -495,13 +498,19 @@ object GeometryMath {
         return listOf(pts)
     }
 
-    private fun sampleFunction(expr: String, vars: Map<String, Double>, xMin: Double, xMax: Double): List<List<Vec2>> {
+    private fun sampleFunction(
+        expr: String,
+        vars: Map<String, Double>,
+        xMin: Double,
+        xMax: Double,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): List<List<Vec2>> {
         val steps = 200
         val branches = mutableListOf<MutableList<Vec2>>()
         var cur = mutableListOf<Vec2>()
         for (i in 0..steps) {
             val x = xMin + (xMax - xMin) * (i.toDouble() / steps)
-            val y = ExpressionParser.evaluate(expr, vars + ("x" to x))
+            val y = ExpressionParser.evaluate(expr, vars + ("x" to x), objectLookup)
             if (y.isFinite() && abs(y) < 1e4) {
                 if (cur.isNotEmpty() && abs(y - cur.last().y) > 40.0) {
                     if (cur.size >= 2) branches.add(cur)

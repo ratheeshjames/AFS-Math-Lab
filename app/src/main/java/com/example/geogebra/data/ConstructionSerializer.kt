@@ -608,6 +608,10 @@ object ConstructionSerializer {
         val vars = objects.mapNotNull { o ->
             (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value }
         }.toMap()
+        val objLookup = com.example.geogebra.engine.GeoKernel.buildObjectLookup(
+            objects.associateBy { it.name },
+            vars
+        )
 
         objects.filter { it.isVisibleEvaluated }.sortedBy { it.style.layer }.forEach { obj ->
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -676,7 +680,7 @@ object ConstructionSerializer {
                     var started = false
                     for (px in 0..w step 3) {
                         val wx = viewCenter.x + (px - w * 0.5) / sx
-                        val wy = ExpressionParser.evaluate(ev.expression, vars + ("x" to wx))
+                        val wy = ExpressionParser.evaluate(ev.expression, vars + ("x" to wx), objLookup)
                         if (wy.isFinite() && abs(wy) < 1e4) {
                             val py = toY(wy)
                             if (!started) { path.moveTo(px.toFloat(), py); started = true } else path.lineTo(px.toFloat(), py)

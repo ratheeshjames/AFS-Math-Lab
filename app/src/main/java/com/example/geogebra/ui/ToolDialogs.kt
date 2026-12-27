@@ -656,6 +656,9 @@ private fun FunctionInspectorDialog(
     val vars = remember(state.objects) {
         state.objects.mapNotNull { o -> (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value } }.toMap()
     }
+    val objLookup = remember(state.objects, vars) {
+        com.example.geogebra.engine.GeoKernel.buildObjectLookup(state.objects.associateBy { it.name }, vars)
+    }
     var aStr by remember { mutableStateOf("-3") }
     var bStr by remember { mutableStateOf("3") }
     var stepStr by remember { mutableStateOf("1") }
@@ -666,16 +669,16 @@ private fun FunctionInspectorDialog(
 
     val lo = min(a, b)
     val hi = max(a, b)
-    val roots = remember(expr, lo, hi, vars) { ExpressionParser.findRoots(expr, lo, hi, vars) }
-    val extrema = remember(expr, lo, hi, vars) { ExpressionParser.findExtrema(expr, lo, hi, vars) }
-    val integral = remember(expr, a, b, vars) { ExpressionParser.integrate(expr, a, b, vars) }
-    val stats = remember(expr, lo, hi, integral, vars) {
+    val roots = remember(expr, lo, hi, vars, objLookup) { ExpressionParser.findRoots(expr, lo, hi, vars, objectLookup = objLookup) }
+    val extrema = remember(expr, lo, hi, vars, objLookup) { ExpressionParser.findExtrema(expr, lo, hi, vars, objectLookup = objLookup) }
+    val integral = remember(expr, a, b, vars, objLookup) { ExpressionParser.integrate(expr, a, b, vars, objectLookup = objLookup) }
+    val stats = remember(expr, lo, hi, integral, vars, objLookup) {
         val samples = 200
         var minPt: Pair<Double, Double>? = null
         var maxPt: Pair<Double, Double>? = null
         for (i in 0..samples) {
             val x = lo + (hi - lo) * i / samples.toDouble()
-            val y = ExpressionParser.evaluate(expr, vars + ("x" to x))
+            val y = ExpressionParser.evaluate(expr, vars + ("x" to x), objLookup)
             if (y.isFinite()) {
                 if (minPt == null || y < minPt.second) minPt = x to y
                 if (maxPt == null || y > maxPt.second) maxPt = x to y
@@ -684,15 +687,15 @@ private fun FunctionInspectorDialog(
         val mean = if (abs(hi - lo) > 1e-9 && integral.isFinite()) integral / (b - a) else Double.NaN
         Triple(minPt, maxPt, mean)
     }
-    val tableRows = remember(expr, lo, hi, step, vars) {
+    val tableRows = remember(expr, lo, hi, step, vars, objLookup) {
         val list = mutableListOf<Triple<Double, Double, Double>>()
         var x = lo
         var count = 0
         val h = 1e-5
         while (x <= hi + 1e-6 && count < 40) {
-            val y = ExpressionParser.evaluate(expr, vars + ("x" to x))
-            val yPlus = ExpressionParser.evaluate(expr, vars + ("x" to (x + h)))
-            val yMinus = ExpressionParser.evaluate(expr, vars + ("x" to (x - h)))
+            val y = ExpressionParser.evaluate(expr, vars + ("x" to x), objLookup)
+            val yPlus = ExpressionParser.evaluate(expr, vars + ("x" to (x + h)), objLookup)
+            val yMinus = ExpressionParser.evaluate(expr, vars + ("x" to (x - h)), objLookup)
             val dy = if (yPlus.isFinite() && yMinus.isFinite()) (yPlus - yMinus) / (2.0 * h) else Double.NaN
             list.add(Triple(x, y, dy))
             x += step; count++

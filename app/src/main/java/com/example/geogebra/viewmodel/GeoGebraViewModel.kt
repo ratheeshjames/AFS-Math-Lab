@@ -631,7 +631,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             st.scaleX,
             st.scaleY,
             xMin = st.xMinWorld,
-            xMax = st.xMaxWorld
+            xMax = st.xMaxWorld,
+            allObjects = st.objects
         )
         val world = snap.worldPos
 
@@ -657,6 +658,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             includeHidden = (st.activeTool == GeoTool.SHOW_HIDE_OBJECT),
             prefs = st.preferences,
             includeAxes = toolAcceptsAxes(st.activeTool),
+            allObjects = st.objects,
             filter = hitFilter
         )
 
@@ -696,6 +698,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             // 2. Point Group
             GeoTool.POINT -> {
                 val vars = currentNumericVars(st.objects)
+                val lookup = currentObjLookup(st.objects, vars)
                 val hostId = snap.snappedObjectId ?: hit?.takeIf { it.type != GeoType.POINT }?.id
                 if (snap.snappedIntersectionIds != null) {
                     val (i1, i2) = snap.snappedIntersectionIds
@@ -713,7 +716,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                     }
                 } else if (hostId != null) {
                     val host = resolveObjOrAxis(hostId, st.objects)
-                    val param = snap.snappedObjectParam ?: host?.let { GeometryMath.projectPointToHostParam(rawWorld, it.evaluated, vars)?.second } ?: 0.5
+                    val param = snap.snappedObjectParam ?: host?.let { GeometryMath.projectPointToHostParam(rawWorld, it.evaluated, vars, lookup)?.second } ?: 0.5
                     val pt = makeGeoObject(GeoType.POINT, GeoDefinition.PointOnObject(hostId, param), "Point(${host?.name ?: ""})")
                     recomputeAndCommit(st.objects + pt)
                 } else {
@@ -723,12 +726,13 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             }
             GeoTool.POINT_ON_OBJECT -> {
                 val vars = currentNumericVars(st.objects)
+                val lookup = currentObjLookup(st.objects, vars)
                 val tol = 22.0 / min(st.scaleX, st.scaleY).coerceAtLeast(1.0)
                 val target = hit?.takeIf { it.type != GeoType.POINT }
                     ?: snap.snappedObjectId?.let { resolveObjOrAxis(it, st.objects) }
                     ?: findContainingRegion(rawWorld, st.visibleObjects)
                 if (target != null) {
-                    val proj = GeometryMath.projectPointToHostParam(rawWorld, target.evaluated, vars)
+                    val proj = GeometryMath.projectPointToHostParam(rawWorld, target.evaluated, vars, lookup)
                     val rawParam = proj?.second ?: 0.5
                     val param = if (snap.snappedObjectId == target.id && snap.snappedObjectParam != null) {
                         snap.snappedObjectParam
@@ -741,7 +745,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                             scaleX = st.scaleX,
                             scaleY = st.scaleY,
                             xMin = st.xMinWorld,
-                            xMax = st.xMaxWorld
+                            xMax = st.xMaxWorld,
+                            allObjects = st.objects
                         )
                     } else rawParam
                     val distToEdge = proj?.let { (it.first - rawWorld).length() } ?: Double.MAX_VALUE
@@ -790,7 +795,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                         }
                         val ptObj = st.objects.find { it.id == ptId }
                         val pos = (ptObj?.evaluated as? EvaluatedValue.PointVal)?.pos ?: rawWorld
-                        val proj = GeometryMath.projectPointToHostParam(pos, host.evaluated, vars)
+                        val lookup = currentObjLookup(st.objects, vars)
+                        val proj = GeometryMath.projectPointToHostParam(pos, host.evaluated, vars, lookup)
                         val param = proj?.second ?: 0.5
                         val distToEdge = proj?.let { (it.first - pos).length() } ?: Double.MAX_VALUE
                         val offset = if (GeometryMath.isPointInsideRegion(pos, host.evaluated) && distToEdge > tol * 0.75) {
@@ -817,7 +823,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                         scaleY = st.scaleY,
                         xMin = st.xMinWorld,
                         xMax = st.xMaxWorld,
-                        maxDistPx = 22.0
+                        maxDistPx = 22.0,
+                        allObjects = st.objects
                     )
                     if (directHit != null) {
                         val pt = makeGeoObject(
@@ -844,7 +851,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                     val o2 = hit?.takeIf { it.type != GeoType.POINT }
                     if (o1 != null && o2 != null && o1.id != o2.id) {
                         val vars = currentNumericVars(st.objects)
-                        val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, st.xMinWorld, st.xMaxWorld)
+                        val lookup = currentObjLookup(st.objects, vars)
+                        val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, st.xMinWorld, st.xMaxWorld, lookup)
                         if (pts.isEmpty()) {
                             setStatus("No intersection points between ${o1.name} and ${o2.name}.")
                         } else {
@@ -897,7 +905,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             GeoTool.EXTREMUM -> {
                 if (hit?.evaluated is EvaluatedValue.FunctionVal) {
                     val vars = currentNumericVars(st.objects)
-                    val ex = ExpressionParser.findExtrema(hit.evaluated.expression, st.xMinWorld, st.xMaxWorld, vars)
+                    val lookup = currentObjLookup(st.objects, vars)
+                    val ex = ExpressionParser.findExtrema(hit.evaluated.expression, st.xMinWorld, st.xMaxWorld, vars, objectLookup = lookup)
                     if (ex.isEmpty()) setStatus("No local extrema found for ${hit.name} in current view.")
                     else {
                         val names = st.objects.map { it.name }.toMutableSet()
@@ -909,7 +918,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             GeoTool.ROOTS -> {
                 if (hit?.evaluated is EvaluatedValue.FunctionVal) {
                     val vars = currentNumericVars(st.objects)
-                    val rs = ExpressionParser.findRoots(hit.evaluated.expression, st.xMinWorld, st.xMaxWorld, vars)
+                    val lookup = currentObjLookup(st.objects, vars)
+                    val rs = ExpressionParser.findRoots(hit.evaluated.expression, st.xMinWorld, st.xMaxWorld, vars, objectLookup = lookup)
                     if (rs.isEmpty()) setStatus("No real roots found for ${hit.name} in current view.")
                     else {
                         val names = st.objects.map { it.name }.toMutableSet()
@@ -1633,7 +1643,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                     dragStartWorld = rawWorld
                     _uiState.update { it.copy(selectionRect = rawWorld to rawWorld) }
                 } else {
-                    val hit = HitTestEngine.findHitObject(rawWorld, st.visibleObjects, st.scaleX, st.scaleY)
+                    val hit = HitTestEngine.findHitObject(rawWorld, st.visibleObjects, st.scaleX, st.scaleY, allObjects = st.objects)
                     if (hit != null && !hit.style.fixed) {
                         draggingObjectId = hit.id
                         dragStartWorld = rawWorld
@@ -1673,7 +1683,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                     val targetWorld = screenToWorld(screenX, screenY - offsetYAboveFingerPx, st)
                     val snap = HitTestEngine.computeSnap(
                         targetWorld, st.visibleObjects, st.preferences, st.scaleX, st.scaleY,
-                        xMin = st.xMinWorld, xMax = st.xMaxWorld
+                        xMin = st.xMinWorld, xMax = st.xMaxWorld, allObjects = st.objects
                     )
                     _uiState.update {
                         it.copy(
@@ -1733,7 +1743,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                             st.scaleY,
                             excludeIds = st.selectedObjectIds + dragId,
                             xMin = st.xMinWorld,
-                            xMax = st.xMaxWorld
+                            xMax = st.xMaxWorld,
+                            allObjects = st.objects
                         )
                         val updated = moveDraggedObject(st.objects, obj, snap.worldPos, targetWorld, dragStartWorld ?: world, st.selectedObjectIds, st)
                         val eval = GeoKernel.evaluateAll(updated, st.preferences, st.xMinWorld, st.xMaxWorld, recordTraces = true)
@@ -1790,7 +1801,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                     val targetWorld = screenToWorld(screenX, screenY - offsetYAboveFingerPx, st)
                     val snap = HitTestEngine.computeSnap(
                         targetWorld, st.visibleObjects, st.preferences, st.scaleX, st.scaleY,
-                        xMin = st.xMinWorld, xMax = st.xMaxWorld
+                        xMin = st.xMinWorld, xMax = st.xMaxWorld, allObjects = st.objects
                     )
                     _uiState.update {
                         it.copy(
@@ -1991,7 +2002,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                         val anchor = GeometryMath.regionAnchorOf(host)
                         if (clamped != null && anchor != null) o.copy(definition = def.copy(interiorOffset = clamped - anchor)) else o
                     } else {
-                        val proj = GeometryMath.projectPointToHostParam(rawTarget, host, vars)
+                        val lookup = currentObjLookup(objects, vars)
+                        val proj = GeometryMath.projectPointToHostParam(rawTarget, host, vars, lookup)
                         if (proj != null) {
                             val nextParam = if (BuiltinAxes.isBuiltinAxisId(def.hostId)) {
                                 HitTestEngine.snapAxisParam(
@@ -2003,7 +2015,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                                     scaleY = st.scaleY,
                                     xMin = st.xMinWorld,
                                     xMax = st.xMaxWorld,
-                                    excludeIds = setOf(obj.id)
+                                    excludeIds = setOf(obj.id),
+                                    allObjects = objects
                                 )
                             } else proj.second
                             o.copy(definition = def.copy(param = nextParam))
@@ -2284,7 +2297,7 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
         val macro = st.customMacros.find { it.id == st.activeCustomMacroId } ?: return
         val stepIdx = st.pendingStepIds.size
         val expectedType = macro.inputTypes.getOrNull(stepIdx) ?: GeoType.POINT
-        val hit = HitTestEngine.findHitObject(world, st.visibleObjects, st.scaleX, st.scaleY) { it.type == expectedType }
+        val hit = HitTestEngine.findHitObject(world, st.visibleObjects, st.scaleX, st.scaleY, allObjects = st.objects) { it.type == expectedType }
         val chosenId = if (hit != null) {
             hit.id
         } else if (expectedType == GeoType.POINT) {
@@ -2653,7 +2666,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             objects = st.visibleObjects,
             scaleX = st.scaleX,
             scaleY = st.scaleY,
-            includeHidden = (st.activeTool == GeoTool.SHOW_HIDE_OBJECT)
+            includeHidden = (st.activeTool == GeoTool.SHOW_HIDE_OBJECT),
+            allObjects = st.objects
         )
         if (hits.isNotEmpty()) {
             val primary = hits.first()
@@ -3438,7 +3452,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
     ): Int {
         if (o1 == null || o2 == null) return 0
         val vars = currentNumericVars(st.objects)
-        val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, st.xMinWorld, st.xMaxWorld)
+        val lookup = currentObjLookup(st.objects, vars)
+        val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, vars, st.xMinWorld, st.xMaxWorld, lookup)
         if (pts.isEmpty()) return 0
         return pts.indices.minByOrNull { i -> (pts[i] - near).lengthSq() } ?: 0
     }
@@ -3453,7 +3468,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
                 scaleY = st.scaleY,
                 xMin = st.xMinWorld,
                 xMax = st.xMaxWorld,
-                maxDistPx = 22.0
+                maxDistPx = 22.0,
+                allObjects = st.objects
             )
             if (direct != null) {
                 return SnapResult(
@@ -3470,7 +3486,8 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
             scaleX = st.scaleX,
             scaleY = st.scaleY,
             xMin = st.xMinWorld,
-            xMax = st.xMaxWorld
+            xMax = st.xMaxWorld,
+            allObjects = st.objects
         )
     }
 
@@ -3590,6 +3607,12 @@ class GeoGebraViewModel(application: Application) : AndroidViewModel(application
 
     private fun currentNumericVars(objects: List<GeoObject>): Map<String, Double> =
         objects.mapNotNull { o -> (o.evaluated as? EvaluatedValue.NumberVal)?.let { o.name to it.value } }.toMap()
+
+    private fun currentObjLookup(
+        objects: List<GeoObject>,
+        vars: Map<String, Double> = currentNumericVars(objects)
+    ): (String, String) -> Double? =
+        GeoKernel.buildObjectLookup(objects.associateBy { it.name }, vars)
 
     private fun clearPending() = _uiState.update { it.copy(pendingStepIds = emptyList()) }
     private fun setStatus(msg: String) = _uiState.update { it.copy(statusMessage = msg) }

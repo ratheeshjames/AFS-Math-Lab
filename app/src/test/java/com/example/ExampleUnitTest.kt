@@ -746,4 +746,131 @@ class ExampleUnitTest {
         assertEquals("Semicircle", GeoTool.SEMICIRCLE.label)
         assertEquals("List", GeoTool.CREATE_LIST.label)
     }
+
+    @Test
+    fun derivativeFunctionsSupportRootsIntersectionsAndHitTesting() {
+        val prefs = AppPreferences()
+        var objs = emptyList<GeoObject>()
+        var step = 1
+        fun run(cmd: String): CommandParser.CommandResult {
+            val res = CommandParser.executeInput(cmd, objs, prefs, step++, Vec2(0.0, 0.0), -10.0, 10.0)
+            assertNull("Command '$cmd' failed: ${res.error}", res.error)
+            var next = res.updatedObjects ?: objs
+            if (res.deletedIds.isNotEmpty()) next = next.filter { it.id !in res.deletedIds }
+            if (res.newObjects.isNotEmpty()) next = next + res.newObjects
+            objs = GeoKernel.evaluateAll(next, prefs, -10.0, 10.0)
+            return res
+        }
+
+        // 1. Typing f'(x) without an explicit LHS auto-names it f' and evaluates as 3x^2 - 3
+        run("f(x) = x^3 - 3x")
+        run("f'(x)")
+        val fPrime = objs.find { it.name == "f'" }
+        assertNotNull("Expected bare f'(x) to auto-name as \"f'\", got ${objs.map { it.name }}", fPrime)
+        assertEquals(GeoType.FUNCTION, fPrime!!.type)
+
+        val lookup = GeoKernel.buildObjectLookup(objs.associateBy { it.name }, emptyMap())
+        assertEquals(-3.0, ExpressionParser.evaluate("f'(0)", emptyMap(), lookup), 1e-2)
+        assertEquals(0.0, ExpressionParser.evaluate("f'(1)", emptyMap(), lookup), 1e-2)
+        assertEquals(24.0, ExpressionParser.evaluate("f'(3)", emptyMap(), lookup), 1e-1)
+
+        // 2. Root(f') and Roots(f') find roots at x = -1 and x = 1
+        run("Root(f')")
+        val rootPtsFromSingular = objs.filter { it.definition is GeoDefinition.RootPoint && it.commandText.contains("Root(f')") }
+            .map { (it.evaluated as EvaluatedValue.PointVal).pos }
+            .sortedBy { it.x }
+        assertEquals(2, rootPtsFromSingular.size)
+        assertEquals(-1.0, rootPtsFromSingular[0].x, 1e-2)
+        assertEquals(0.0, rootPtsFromSingular[0].y, 1e-2)
+        assertEquals(1.0, rootPtsFromSingular[1].x, 1e-2)
+        assertEquals(0.0, rootPtsFromSingular[1].y, 1e-2)
+
+        run("Roots(f', -5, 5)")
+        val rootPtsFromPlural = objs.filter { it.definition is GeoDefinition.RootPoint && it.commandText.contains("Roots(f'") }
+            .map { (it.evaluated as EvaluatedValue.PointVal).pos }
+            .sortedBy { it.x }
+        assertEquals(2, rootPtsFromPlural.size)
+        assertEquals(-1.0, rootPtsFromPlural[0].x, 1e-2)
+        assertEquals(1.0, rootPtsFromPlural[1].x, 1e-2)
+
+        // 3. Intersect(f', xAxis) and Intersect(f', f)
+        run("Intersect(f', xAxis)")
+        val xInterPts = objs.filter { it.definition is GeoDefinition.IntersectPoint && it.commandText.contains("xAxis") }
+            .map { (it.evaluated as EvaluatedValue.PointVal).pos }
+            .sortedBy { it.x }
+        assertEquals(2, xInterPts.size)
+        assertEquals(-1.0, xInterPts[0].x, 1e-2)
+        assertEquals(1.0, xInterPts[1].x, 1e-2)
+
+        run("Intersect(f', f)")
+        val ffInterPts = objs.filter { it.definition is GeoDefinition.IntersectPoint && it.commandText.contains("f', f") }
+            .map { (it.evaluated as EvaluatedValue.PointVal).pos }
+            .sortedBy { it.x }
+        assertTrue("Expected intersections between f' and f, got $ffInterPts", ffInterPts.size >= 3)
+        // Verify every reported intersection satisfies f'(x) == f(x)
+        for (p in ffInterPts) {
+            val y1 = ExpressionParser.evaluate("f'(${p.x})", emptyMap(), lookup)
+            val y2 = ExpressionParser.evaluate("f(${p.x})", emptyMap(), lookup)
+            assertEquals("Expected f'(${p.x}) == f(${p.x})", y1, y2, 1e-2)
+        }
+
+        // 4. Direct intersection tap detects f' ∩ xAxis
+        val directXRoot = HitTestEngine.findDirectIntersection(
+            rawWorld = Vec2(1.05, 0.05),
+            objects = objs,
+            prefs = prefs,
+            scaleX = 60.0,
+            scaleY = 60.0,
+            xMin = -10.0,
+            xMax = 10.0,
+            allObjects = objs
+        )
+        assertNotNull("Direct intersection near (1, 0) should find f' ∩ xAxis", directXRoot)
+        assertEquals(1.0, directXRoot!!.worldPos.x, 1e-2)
+        assertEquals(0.0, directXRoot.worldPos.y, 1e-2)
+
+        // 5. Right-click / hit-testing hits f' even when parent f is hidden and on steep slopes
+        val objsWithHiddenF = objs.map { o ->
+            if (o.name == "f") o.copy(isVisibleEvaluated = false) else o
+        }
+        val visibleOnly = objsWithHiddenF.filter { it.isVisibleEvaluated }
+        // At x = 0, f'(0) = -3
+        val hitsAtZero = HitTestEngine.findAllHitObjects(
+            worldPos = Vec2(0.0, -3.05),
+            objects = visibleOnly,
+            scaleX = 60.0,
+            scaleY = 60.0,
+            allObjects = objsWithHiddenF
+        )
+        assertTrue("Expected right-click hit list to contain f', got ${hitsAtZero.map { it.name }}", hitsAtZero.any { it.name == "f'" })
+
+        val hitSteep = HitTestEngine.findHitObject(
+            worldPos = Vec2(3.05, 24.0),
+            objects = visibleOnly,
+            scaleX = 60.0,
+            scaleY = 60.0,
+            prefs = prefs,
+            allObjects = objsWithHiddenF
+        )
+        assertEquals("Expected steep-slope hit on f' near (3, 24)", "f'", hitSteep?.name)
+
+        // 6. Named derivative wrapper g(x) = f'(x) works with Roots(g) and hit-testing
+        run("g(x) = f'(x)")
+        run("Roots(g, -5, 5)")
+        val gRoots = objs.filter { it.definition is GeoDefinition.RootPoint && it.commandText.contains("Roots(g") }
+            .map { (it.evaluated as EvaluatedValue.PointVal).pos }
+            .sortedBy { it.x }
+        assertEquals(2, gRoots.size)
+        assertEquals(-1.0, gRoots[0].x, 1e-2)
+        assertEquals(1.0, gRoots[1].x, 1e-2)
+
+        val gHits = HitTestEngine.findAllHitObjects(
+            worldPos = Vec2(0.0, -3.02),
+            objects = objs.filter { it.isVisibleEvaluated },
+            scaleX = 60.0,
+            scaleY = 60.0,
+            allObjects = objs
+        )
+        assertTrue("Expected right-click hit list to contain g, got ${gHits.map { it.name }}", gHits.any { it.name == "g" })
+    }
 }

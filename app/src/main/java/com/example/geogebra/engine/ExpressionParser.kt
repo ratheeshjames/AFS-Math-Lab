@@ -433,23 +433,36 @@ object ExpressionParser {
     }
 
     /** Numerical derivative f'(x) via central difference */
-    fun derivative(expr: String, x: Double, variables: Map<String, Double>): Double {
+    fun derivative(
+        expr: String,
+        x: Double,
+        variables: Map<String, Double>,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): Double {
         val h = 1e-5
-        val f1 = evaluate(expr, variables + ("x" to (x + h)))
-        val f0 = evaluate(expr, variables + ("x" to (x - h)))
+        val f1 = evaluate(expr, variables + ("x" to (x + h)), objectLookup)
+        val f0 = evaluate(expr, variables + ("x" to (x - h)), objectLookup)
         return (f1 - f0) / (2 * h)
     }
 
     /** Composite Simpson's rule numerical integral over [a, b] */
-    fun integrate(expr: String, a: Double, b: Double, variables: Map<String, Double>, n: Int = 200): Double {
+    fun integrate(
+        expr: String,
+        a: Double,
+        b: Double,
+        variables: Map<String, Double>,
+        n: Int = 200,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): Double {
         if (!a.isFinite() || !b.isFinite()) return Double.NaN
         if (abs(b - a) < 1e-12) return 0.0
         val steps = if (n % 2 == 0) n else n + 1
         val h = (b - a) / steps
-        var sum = evaluate(expr, variables + ("x" to a)) + evaluate(expr, variables + ("x" to b))
+        var sum = evaluate(expr, variables + ("x" to a), objectLookup) +
+            evaluate(expr, variables + ("x" to b), objectLookup)
         for (i in 1 until steps) {
             val x = a + i * h
-            val y = evaluate(expr, variables + ("x" to x))
+            val y = evaluate(expr, variables + ("x" to x), objectLookup)
             if (y.isFinite()) {
                 sum += if (i % 2 == 0) 2.0 * y else 4.0 * y
             }
@@ -458,12 +471,19 @@ object ExpressionParser {
     }
 
     /** Find real roots of f(x) in [xMin, xMax] via sign-change scanning + Brent/bisection refinement */
-    fun findRoots(expr: String, xMin: Double, xMax: Double, variables: Map<String, Double>, samples: Int = 400): List<Double> {
+    fun findRoots(
+        expr: String,
+        xMin: Double,
+        xMax: Double,
+        variables: Map<String, Double>,
+        samples: Int = 400,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): List<Double> {
         val roots = mutableListOf<Double>()
         if (xMax <= xMin) return roots
         val step = (xMax - xMin) / samples
         val xs = DoubleArray(samples + 1) { i -> xMin + i * step }
-        val ys = DoubleArray(samples + 1) { i -> evaluate(expr, variables + ("x" to xs[i])) }
+        val ys = DoubleArray(samples + 1) { i -> evaluate(expr, variables + ("x" to xs[i]), objectLookup) }
         if (ys[0].isFinite() && abs(ys[0]) < 1e-9) {
             addUnique(roots, xs[0])
         }
@@ -481,7 +501,7 @@ object ExpressionParser {
                     var yLo = prevY
                     repeat(42) {
                         val mid = 0.5 * (lo + hi)
-                        val yMid = evaluate(expr, variables + ("x" to mid))
+                        val yMid = evaluate(expr, variables + ("x" to mid), objectLookup)
                         if (!yMid.isFinite()) return@repeat
                         if (yLo * yMid <= 0.0) {
                             hi = mid
@@ -491,7 +511,7 @@ object ExpressionParser {
                         }
                     }
                     val r = 0.5 * (lo + hi)
-                    val yr = evaluate(expr, variables + ("x" to r))
+                    val yr = evaluate(expr, variables + ("x" to r), objectLookup)
                     if (yr.isFinite() && abs(yr) < 1e-2) {
                         addUnique(roots, r)
                     }
@@ -510,13 +530,13 @@ object ExpressionParser {
                     repeat(40) {
                         val c = hi - (hi - lo) * phi
                         val d = lo + (hi - lo) * phi
-                        val fc = abs(evaluate(expr, variables + ("x" to c)))
-                        val fd = abs(evaluate(expr, variables + ("x" to d)))
+                        val fc = abs(evaluate(expr, variables + ("x" to c), objectLookup))
+                        val fd = abs(evaluate(expr, variables + ("x" to d), objectLookup))
                         if (!fc.isFinite() || !fd.isFinite()) return@repeat
                         if (fc < fd) hi = d else lo = c
                     }
                     val r = 0.5 * (lo + hi)
-                    val yr = evaluate(expr, variables + ("x" to r))
+                    val yr = evaluate(expr, variables + ("x" to r), objectLookup)
                     if (yr.isFinite() && abs(yr) < 1e-4) {
                         addUnique(roots, r)
                     }
@@ -527,17 +547,24 @@ object ExpressionParser {
     }
 
     /** Find local extrema of f(x) in [xMin, xMax] by finding sign changes in f'(x) */
-    fun findExtrema(expr: String, xMin: Double, xMax: Double, variables: Map<String, Double>, samples: Int = 360): List<Pair<Double, Double>> {
+    fun findExtrema(
+        expr: String,
+        xMin: Double,
+        xMax: Double,
+        variables: Map<String, Double>,
+        samples: Int = 360,
+        objectLookup: (String, String) -> Double? = { _, _ -> null }
+    ): List<Pair<Double, Double>> {
         val extrema = mutableListOf<Double>()
         val step = (xMax - xMin) / samples
         var prevX = xMin
-        var prevD = derivative(expr, prevX, variables)
+        var prevD = derivative(expr, prevX, variables, objectLookup)
         for (i in 1..samples) {
             val curX = xMin + i * step
-            val curD = derivative(expr, curX, variables)
+            val curD = derivative(expr, curX, variables, objectLookup)
             if (prevD.isFinite() && curD.isFinite()) {
                 if (abs(curD) < 1e-6) {
-                    val yOpt = evaluate(expr, variables + ("x" to curX))
+                    val yOpt = evaluate(expr, variables + ("x" to curX), objectLookup)
                     if (yOpt.isFinite()) addUnique(extrema, curX)
                 } else if (prevD * curD < 0.0) {
                     var lo = prevX
@@ -545,19 +572,19 @@ object ExpressionParser {
                     var dLo = prevD
                     repeat(35) {
                         val mid = 0.5 * (lo + hi)
-                        val dMid = derivative(expr, mid, variables)
+                        val dMid = derivative(expr, mid, variables, objectLookup)
                         if (!dMid.isFinite()) return@repeat
                         if (dLo * dMid <= 0.0) hi = mid else { lo = mid; dLo = dMid }
                     }
                     val xOpt = 0.5 * (lo + hi)
-                    val yOpt = evaluate(expr, variables + ("x" to xOpt))
+                    val yOpt = evaluate(expr, variables + ("x" to xOpt), objectLookup)
                     if (yOpt.isFinite()) addUnique(extrema, xOpt)
                 }
             }
             prevX = curX
             prevD = curD
         }
-        return extrema.map { x -> x to evaluate(expr, variables + ("x" to x)) }.filter { it.second.isFinite() }
+        return extrema.map { x -> x to evaluate(expr, variables + ("x" to x), objectLookup) }.filter { it.second.isFinite() }
     }
 
     private fun addUnique(list: MutableList<Double>, v: Double) {

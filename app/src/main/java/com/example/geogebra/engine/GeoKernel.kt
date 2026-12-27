@@ -166,14 +166,14 @@ object GeoKernel {
                 val pos = if (def.interiorOffset != null) {
                     GeometryMath.pointInRegionAtOffset(host, def.interiorOffset)
                 } else {
-                    GeometryMath.pointOnObjectAtParam(host, def.param, vars)
+                    GeometryMath.pointOnObjectAtParam(host, def.param, vars, objLookup)
                 }
                 if (pos != null && pos.isFinite()) EvaluatedValue.PointVal(pos) else EvaluatedValue.Undefined
             }
             is GeoDefinition.IntersectPoint -> {
                 val v1 = valOf(def.obj1Id)
                 val v2 = valOf(def.obj2Id)
-                val pts = GeometryMath.intersectObjects(v1, v2, vars, xMin, xMax)
+                val pts = GeometryMath.intersectObjects(v1, v2, vars, xMin, xMax, objLookup)
                 if (pts.isEmpty()) return EvaluatedValue.Undefined
                 // Continuity: choose intersection closest to previous evaluated position if enabled
                 val prevPos = (obj.evaluated as? EvaluatedValue.PointVal)?.pos ?: def.nearHint
@@ -206,13 +206,13 @@ object GeoKernel {
             }
             is GeoDefinition.ExtremumPoint -> {
                 val f = valOf(def.funcId) as? EvaluatedValue.FunctionVal ?: return EvaluatedValue.Undefined
-                val extrema = ExpressionParser.findExtrema(f.expression, xMin, xMax, vars)
+                val extrema = ExpressionParser.findExtrema(f.expression, xMin, xMax, vars, objectLookup = objLookup)
                 val pair = extrema.getOrNull(def.index) ?: return EvaluatedValue.Undefined
                 EvaluatedValue.PointVal(Vec2(pair.first, pair.second))
             }
             is GeoDefinition.RootPoint -> {
                 val f = valOf(def.funcId) as? EvaluatedValue.FunctionVal ?: return EvaluatedValue.Undefined
-                val roots = ExpressionParser.findRoots(f.expression, xMin, xMax, vars)
+                val roots = ExpressionParser.findRoots(f.expression, xMin, xMax, vars, objectLookup = objLookup)
                 val rx = roots.getOrNull(def.index) ?: return EvaluatedValue.Undefined
                 EvaluatedValue.PointVal(Vec2(rx, 0.0))
             }
@@ -308,7 +308,7 @@ object GeoKernel {
                     is EvaluatedValue.ConicVal -> GeometryMath.tangentsPointToConic(p, target)
                     is EvaluatedValue.FunctionVal -> {
                         val y0 = ExpressionParser.evaluate(target.expression, vars + ("x" to p.x), objLookup)
-                        val m = ExpressionParser.derivative(target.expression, p.x, vars)
+                        val m = ExpressionParser.derivative(target.expression, p.x, vars, objLookup)
                         if (y0.isFinite() && m.isFinite()) {
                             listOfNotNull(GeometryMath.lineFromPoints(Vec2(p.x, y0), Vec2(p.x + 1.0, y0 + m)))
                         } else emptyList()

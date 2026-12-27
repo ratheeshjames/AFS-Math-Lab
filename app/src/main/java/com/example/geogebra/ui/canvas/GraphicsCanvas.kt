@@ -1096,7 +1096,7 @@ private fun DrawScope.drawScene(
         .filter { includeHidden || it.isVisibleEvaluated }
         .sortedBy { it.style.layer }
 
-    val objLookup = GeoKernel.buildObjectLookup(state.visibleObjects.associateBy { it.name }, numericVars)
+    val objLookup = GeoKernel.buildObjectLookup(state.objects.associateBy { it.name }, numericVars)
     for (obj in sortedObjs) {
         val isPendingHide = obj.id in state.showHidePendingIds
         val isHiddenPreview = includeHidden && !obj.isVisibleEvaluated

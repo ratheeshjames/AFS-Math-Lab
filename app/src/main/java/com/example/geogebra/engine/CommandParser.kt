@@ -278,6 +278,20 @@ object CommandParser {
                 }
             }
 
+            // Auto-resolve bare derivative reference like f' or f'' when f is an existing function
+            Regex("^([A-Za-z_][A-Za-z0-9_]*)('+)$").matchEntire(t)?.let { m ->
+                val baseName = m.groupValues[1]
+                val baseObj = currentByName()[baseName]
+                if (baseObj?.evaluated is EvaluatedValue.FunctionVal) {
+                    val derivObj = makeObj(GeoType.FUNCTION, GeoDefinition.FunctionDef("$t(x)"), t, "$t(x)", auxiliary = true)
+                    val evalAll = GeoKernel.evaluateAll(workingObjects + derivObj, prefs, xMin, xMax)
+                    val evaluatedDeriv = evalAll.last()
+                    workingObjects.add(evaluatedDeriv)
+                    auxCreated.add(evaluatedDeriv)
+                    return evaluatedDeriv
+                }
+            }
+
             BuiltinAxes.resolveByName(t)?.let { return it }
 
             return null
@@ -415,7 +429,13 @@ object CommandParser {
             val test2 = ExpressionParser.evaluate(rhs, vars + ("x" to 2.0), lookup)
             val test3 = ExpressionParser.evaluate(rhs, vars + ("x" to -1.5), lookup)
             if (test1.isFinite() || test2.isFinite() || test3.isFinite()) {
-                return commitSingleOrRedefine(GeoType.FUNCTION, GeoDefinition.FunctionDef(rhs), explicitName = assignedName)
+                val bareDerivMatch = Regex("^([A-Za-z_][A-Za-z0-9_]*)('+)\\s*\\(\\s*x\\s*\\)$").matchEntire(rhs)
+                val autoDerivName = if (assignedName == null && bareDerivMatch != null) {
+                    val base = bareDerivMatch.groupValues[1]
+                    val primes = bareDerivMatch.groupValues[2]
+                    if (currentByName()[base]?.evaluated is EvaluatedValue.FunctionVal) "$base$primes" else null
+                } else null
+                return commitSingleOrRedefine(GeoType.FUNCTION, GeoDefinition.FunctionDef(rhs), explicitName = assignedName ?: autoDerivName)
             }
         }
 
@@ -1078,7 +1098,7 @@ object CommandParser {
                 val o1 = obj(0); val o2 = obj(1)
                 val requestedIdx = num(2)?.roundToInt()?.minus(1)
                 if (o1 != null && o2 != null) {
-                    val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, varsProvider(), xMin, xMax)
+                    val pts = GeometryMath.intersectObjects(o1.evaluated, o2.evaluated, varsProvider(), xMin, xMax, lookupProvider())
                     if (requestedIdx != null && requestedIdx >= 0) {
                         commitSingle(GeoType.POINT, GeoDefinition.IntersectPoint(o1.id, o2.id, requestedIdx, pts.getOrNull(requestedIdx)), assignedName, cmdTxt(), false, null)
                     } else {
@@ -1283,7 +1303,7 @@ object CommandParser {
                 if (args.size >= 3) {
                     val a = num(1); val b = num(2)
                     if (a != null && b != null) {
-                        val areaVal = ExpressionParser.integrate(fExpr, a, b, varsProvider())
+                        val areaVal = ExpressionParser.integrate(fExpr, a, b, varsProvider(), objectLookup = lookupProvider())
                         commitSingle(
                             GeoType.INTEGRAL,
                             GeoDefinition.IntegralRegionDef(
@@ -1335,7 +1355,7 @@ object CommandParser {
             "extremum" -> {
                 val f = obj(0)
                 if (f?.evaluated is EvaluatedValue.FunctionVal) {
-                    val ex = ExpressionParser.findExtrema((f.evaluated as EvaluatedValue.FunctionVal).expression, xMin, xMax, varsProvider())
+                    val ex = ExpressionParser.findExtrema((f.evaluated as EvaluatedValue.FunctionVal).expression, xMin, xMax, varsProvider(), objectLookup = lookupProvider())
                     if (ex.isEmpty()) CommandResult(message = "No local extrema found in view")
                     else withAux(ex.indices.map { i -> makeObj(GeoType.POINT, GeoDefinition.ExtremumPoint(f.id, i), if (i == 0) assignedName else null, cmdTxt(), false) })
                 } else CommandResult(error = "Extremum requires a function")
@@ -1346,7 +1366,7 @@ object CommandParser {
                 if (f?.evaluated is EvaluatedValue.FunctionVal) {
                     val lo = num(1) ?: xMin
                     val hi = num(2) ?: xMax
-                    val rs = ExpressionParser.findRoots((f.evaluated as EvaluatedValue.FunctionVal).expression, min(lo, hi), max(lo, hi), varsProvider())
+                    val rs = ExpressionParser.findRoots((f.evaluated as EvaluatedValue.FunctionVal).expression, min(lo, hi), max(lo, hi), varsProvider(), objectLookup = lookupProvider())
                     if (rs.isEmpty()) CommandResult(message = "No roots found in [${GeometryMath.formatNumber(lo, prefs)}, ${GeometryMath.formatNumber(hi, prefs)}]")
                     else withAux(rs.indices.map { i -> makeObj(GeoType.POINT, GeoDefinition.RootPoint(f.id, i), if (i == 0) assignedName else null, cmdTxt(), false) })
                 } else CommandResult(error = "Roots requires a function")
@@ -1358,7 +1378,7 @@ object CommandParser {
                     val idx = findTopLevelEquals(eq)
                     "(${eq.substring(0, idx)}) - (${eq.substring(idx + 1)})"
                 } else eq
-                val roots = ExpressionParser.findRoots(diff, min(-20.0, xMin), max(20.0, xMax), varsProvider(), samples = 800)
+                val roots = ExpressionParser.findRoots(diff, min(-20.0, xMin), max(20.0, xMax), varsProvider(), samples = 800, objectLookup = lookupProvider())
                 if (roots.isEmpty()) {
                     CommandResult(message = "No real solutions found in view")
                 } else if (roots.size == 1) {
